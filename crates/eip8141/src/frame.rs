@@ -18,6 +18,11 @@ pub enum FrameMode {
     /// Execute as the transaction sender.
     Sender = 2,
     /// Execute a read-only assertion after the transaction body.
+    ///
+    /// This mode is defined by [EIP-7906] and is only valid where that EIP is active. Decoding
+    /// accepts it unconditionally, so callers must reject it otherwise.
+    ///
+    /// [EIP-7906]: https://eips.ethereum.org/EIPS/eip-7906
     PostTx = 3,
 }
 
@@ -253,17 +258,7 @@ impl Frame {
 /// `POST_TX` frames at all. Once a `POST_TX` frame occurs, every following frame must also be
 /// `POST_TX`.
 pub fn has_valid_post_tx_suffix(frames: &[Frame]) -> bool {
-    let mut saw_post_tx = false;
-
-    for frame in frames {
-        if frame.is_post_tx() {
-            saw_post_tx = true;
-        } else if saw_post_tx {
-            return false;
-        }
-    }
-
-    true
+    frames.iter().skip_while(|frame| !frame.is_post_tx()).all(Frame::is_post_tx)
 }
 
 /// Fee parameters carried by an EIP-8141 transaction.
@@ -322,7 +317,7 @@ fn decode_bounded_integer<T: Decodable>(
 #[cfg(test)]
 mod tests {
     use super::{Frame, FrameMode, has_valid_post_tx_suffix};
-    use alloy_primitives::{Bytes, U256};
+    use alloy_primitives::{Bytes, U256, address};
     use alloy_rlp::{Decodable, Encodable};
 
     #[test]
@@ -345,6 +340,19 @@ mod tests {
             data: Bytes::from(vec![0; crate::EXPIRY_DATA_LENGTH]),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn expiry_verifier_uses_deployed_contract_address() {
+        let mut frame = Frame {
+            mode: FrameMode::Verify,
+            target: address!("81413f0cF12e9b6a49B1D0439E081c577D57FfFf").into(),
+            ..Default::default()
+        };
+        assert!(frame.is_expiry_verifier());
+
+        frame.target = address!("0000000000000000000000000000000000008141").into();
+        assert!(!frame.is_expiry_verifier());
     }
 
     #[test]
@@ -376,13 +384,14 @@ mod tests {
 
     #[test]
     fn post_tx_frames_must_be_a_trailing_suffix() {
-        let post_tx = Frame { mode: FrameMode::PostTx, ..Default::default() };
-        let ordinary = Frame::default();
+        let post_tx = || Frame { mode: FrameMode::PostTx, ..Default::default() };
+        let ordinary = Frame::default;
 
         assert!(has_valid_post_tx_suffix(&[]));
-        assert!(has_valid_post_tx_suffix(&[ordinary.clone(), post_tx.clone(), post_tx.clone()]));
-        assert!(has_valid_post_tx_suffix(core::slice::from_ref(&post_tx)));
-        assert!(!has_valid_post_tx_suffix(&[post_tx.clone(), ordinary.clone()]));
-        assert!(!has_valid_post_tx_suffix(&[ordinary, post_tx, Frame::default()]));
+        assert!(has_valid_post_tx_suffix(&[ordinary()]));
+        assert!(has_valid_post_tx_suffix(&[post_tx()]));
+        assert!(has_valid_post_tx_suffix(&[ordinary(), post_tx(), post_tx()]));
+        assert!(!has_valid_post_tx_suffix(&[post_tx(), ordinary()]));
+        assert!(!has_valid_post_tx_suffix(&[ordinary(), post_tx(), ordinary()]));
     }
 }
